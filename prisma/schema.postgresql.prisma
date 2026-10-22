@@ -1,0 +1,185 @@
+// Skema Prisma — PostgreSQL (produksi: Docker/VPS/Railway/Render).
+// Dipakai saat: prisma migrate deploy --schema=prisma/schema.postgresql.prisma
+// Struktur model sama persis dengan schema.prisma (SQLite dev).
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ─── Better Auth ──────────────────────────────────────────────
+
+model User {
+  id            String    @id
+  name          String
+  email         String    @unique
+  emailVerified Boolean   @default(false)
+  image         String?
+  role          String    @default("OPERATOR") // ADMIN | OPERATOR | VIEWER
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  sessions      Session[]
+  accounts      Account[]
+  scanEntries   ScanEntry[]
+  qtyEntries    QtyEntry[]
+  mutations     Mutation[]
+  opnameSessions OpnameSession[]
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+}
+
+model Verification {
+  id         String    @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime? @default(now())
+  updatedAt  DateTime? @updatedAt
+}
+
+// ─── Domain OpnameKu ──────────────────────────────────────────
+
+// Master Produk. sku disimpan dalam bentuk yang sudah dinormalisasi.
+model Product {
+  id          String         @id @default(cuid())
+  sku         String         @unique
+  name        String
+  variant     String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  aliases     ProductAlias[]
+  scanEntries ScanEntry[]
+  qtyEntries  QtyEntry[]
+  mutations   Mutation[]
+}
+
+// Alias barcode: Barcode 2 / 3 / 4 menunjuk ke satu SKU induk.
+model ProductAlias {
+  id        String  @id @default(cuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  code      String  @unique // kode alias yang sudah dinormalisasi
+  position  Int     // 2 | 3 | 4
+
+  @@index([productId])
+}
+
+// Snapshot = hasil impor satu file laporan stok iNOX (Data Sistem).
+model Snapshot {
+  id           String         @id @default(cuid())
+  name         String
+  downloadedAt DateTime       @default(now()) // jam download tercatat
+  branch       String?
+  items        SnapshotItem[]
+  sessions     OpnameSession[]
+}
+
+model SnapshotItem {
+  id         String   @id @default(cuid())
+  snapshotId String
+  snapshot   Snapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  sku        String   // SKU yang sudah dinormalisasi
+  name       String
+  price      Float?
+  stock      Int
+
+  @@index([snapshotId])
+  @@index([sku])
+}
+
+// Sesi opname per cabang & tanggal, menunjuk ke 1 snapshot.
+model OpnameSession {
+  id         String   @id @default(cuid())
+  branch     String
+  date       DateTime
+  snapshotId String
+  snapshot   Snapshot @relation(fields: [snapshotId], references: [id])
+  status     String   @default("BERJALAN") // BERJALAN | REVIEW | TERKUNCI
+  createdAt  DateTime @default(now())
+  createdBy  String
+  creator    User     @relation(fields: [createdBy], references: [id])
+  scanEntries ScanEntry[]
+  qtyEntries  QtyEntry[]
+  mutations   Mutation[]
+}
+
+// Scan Mode 1: satu baris = satu unit ter-scan (+1).
+model ScanEntry {
+  id         String   @id @default(cuid())
+  sessionId  String
+  session    OpnameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  code       String   // kode mentah yang di-scan
+  productId  String?
+  product    Product? @relation(fields: [productId], references: [id])
+  operatorId String
+  operator   User     @relation(fields: [operatorId], references: [id])
+  scannedAt  DateTime @default(now())
+  voided     Boolean  @default(false) // batalkan = void, tidak dihapus
+
+  @@index([sessionId])
+}
+
+// Input Jumlah Mode 2: scan sekali + ketik jumlah fisik.
+model QtyEntry {
+  id         String   @id @default(cuid())
+  sessionId  String
+  session    OpnameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id])
+  quantity   Int
+  operatorId String
+  operator   User     @relation(fields: [operatorId], references: [id])
+  scannedAt  DateTime @default(now())
+  voided     Boolean  @default(false)
+
+  @@index([sessionId])
+}
+
+// Mutasi stok: masuk/keluar, bisa ditulis pakai SKU atau kode alias.
+model Mutation {
+  id         String   @id @default(cuid())
+  sessionId  String?
+  session    OpnameSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id])
+  type       String   // PENJUALAN | PEMBELIAN | TRANSFER_MASUK | TRANSFER_KELUAR | PENYESUAIAN | RETUR_MASUK | RETUR_KELUAR | PEMAKAIAN_TEKNISI | LAINNYA
+  direction  String   // MASUK | KELUAR
+  quantity   Int
+  note       String?
+  operatorId String
+  operator   User     @relation(fields: [operatorId], references: [id])
+  createdAt  DateTime @default(now())
+
+  @@index([sessionId])
+}

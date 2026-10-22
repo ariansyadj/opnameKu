@@ -1,0 +1,29 @@
+# OpnameKu — aplikasi + PostgreSQL.
+# Jalankan:  docker compose up -d --build
+# Migrasi database otomatis saat container aplikasi pertama kali start.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: opnameku
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-ganti-password-db-disini}
+      POSTGRES_DB: opnameku
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - db
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://opnameku:${DB_PASSWORD:-ganti-password-db-disini}@db:5432/opnameku
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-ganti-dengan-string-acak-minimal-32-karakter}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      NODE_ENV: production
+
+volumes:
+  pgdata:
